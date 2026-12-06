@@ -86,6 +86,46 @@ def test_radio_that_never_brought_up_is_retried():
     print("radio without bring-up is retried: ok")
 
 
+def test_watchdog_confirms_a_silent_chip_before_resetting():
+    class FakeRadio:
+        def __init__(self, answers):
+            self.answers = list(answers)
+            self.reads = 0
+
+        def getStatus(self):
+            self.reads += 1
+            return self.answers.pop(0) if self.answers else 0x50
+
+        def clearIrqStatus(self):
+            pass
+
+        def startReceive(self):
+            pass
+
+    was = mm.simulation_mode
+    mm.simulation_mode = False
+    try:
+        m = _fresh()
+        m._radio_ready = True
+        m._radio = FakeRadio([0x00, 0x50])            # one failed read, then a healthy chip
+        m._rx_watchdog()
+        _assert(m._reinit_count == 0 and m._spi_glitches == 1)
+        _assert(m._last_status_byte == 0x50 and m._radio.reads == 2)
+        m = _fresh()
+        m._radio_ready = True
+        m._radio = FakeRadio([0x00] * 3 + [0x50])     # silent briefly, then fine
+        m._rx_watchdog()
+        _assert(m._reinit_count == 0 and m._spi_glitches == 1 and m._radio.reads == 4)
+        m = _fresh()
+        m._radio_ready = True
+        m._radio = FakeRadio([0x00] * 6)              # silent for the whole half second
+        m._rx_watchdog()
+        _assert(m._reinit_count == 1 and m._spi_glitches == 0)
+    finally:
+        mm.simulation_mode = was
+    print("watchdog confirms a silent chip: ok")
+
+
 if __name__ == "__main__":
     n = 0
     for name, fn in sorted(list(globals().items())):

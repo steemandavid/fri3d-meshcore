@@ -152,6 +152,7 @@ class MeshCoreManager:
         self._ch32_reset_count = 0                # CH32 expander LoRa resets attempted
         self._ch32_reset_fail_count = 0           # ... of which the readback did not confirm
         self._compat_autodisabled = False         # service was force-disabled this boot
+        self._spi_glitches = 0                    # silent status reads that were not a wedge
         self._load_channels()
         self._seed_default_channels()
         self._load_contacts()
@@ -976,6 +977,19 @@ class MeshCoreManager:
             return  # bus busy (mid RX/TX) -> check again next tick
         try:
             st = self._radio.getStatus()
+            if st == 0x00:
+                # The chip did not answer. Ask a few more times before believing it is wedged:
+                # believing it means a CH32 reset and a second of deafness, and a read that
+                # collides with the LCD's traffic on the shared SPI bus reads zeros too.
+                # (Measured on two badges so far: no silence cleared within 1.5 s either.)
+                for _ in range(5):
+                    time.sleep_ms(100)
+                    st = self._radio.getStatus()
+                    if st != 0x00:
+                        break
+                if st != 0x00:
+                    self._spi_glitches += 1
+                    print("MeshCoreManager: chip silent briefly, then 0x%02x (no reset needed)" % st)
             self._last_status_byte = st          # stash for the UI diagnostics (no SPI there)
             # chip mode = status bits [6:4]; 0x50 = RX (healthy).
             if (st & 0x70) == 0x50:
