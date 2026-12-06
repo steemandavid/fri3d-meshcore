@@ -945,10 +945,19 @@ class MeshCoreManager:
         an SPI glitch on the LCD-shared bus can drop it to STANDBY (DIO1 never rises -> silently
         deaf) or wedge it entirely (GetStatus returns 0x00 = unresponsive on SPI). A standby
         gets a light re-arm; a hard wedge (0x00) or a persistent problem gets a full re-init."""
-        if simulation_mode or self._radio is None:
+        if simulation_mode:
             return
         import time
         now = time.ticks_ms()
+        if self._radio is None:
+            # The bring-up never ran. Seen at every boot of a Fri3d 2026 badge on
+            # MicroPythonOS 0.23.1: "could not start radio init: can't create thread" (the OS
+            # starts several services at once, and thread stacks are not all there yet).
+            # Nothing retried it, so the radio stayed off until it was restarted by hand.
+            # Do the bring-up from here instead, rate limited like any other re-init.
+            if not self._bringup_in_progress:
+                self._attempt_reinit(now)
+            return
         if time.ticks_diff(now, self._last_rx_check_ms) < 2000:
             return
         self._last_rx_check_ms = now

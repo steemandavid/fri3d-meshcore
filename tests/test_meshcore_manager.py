@@ -11,8 +11,13 @@ import time
 if not hasattr(time, "ticks_ms"):          # MicroPython API, absent on desktop CPython
     time.ticks_ms = lambda: int(time.time() * 1000)
     time.ticks_diff = lambda a, b: a - b
+if not hasattr(time, "sleep_ms"):
+    time.sleep_ms = lambda ms: None
 
+import meshcore_manager as mm
 from meshcore_manager import MeshCoreManager
+
+M = MeshCoreManager
 
 
 def _assert(c, m=""):
@@ -55,6 +60,30 @@ def test_removing_a_contact_stops_its_pending_dm():
     _assert(sorted(m._pending_acks) == ["cc"] and m._pending_order == ["cc"])
     _assert(m._mark_delivered(b"\xaa\xaa\xaa\xaa") is False)   # a late ack is ignored
     print("remove contact: ok")
+
+
+def test_radio_that_never_brought_up_is_retried():
+    """At boot the radio init thread could not be created ('can't create thread'), and then
+    nothing ever tried again: no radio object, so the watchdog skipped it, and the radio stayed
+    off until it was restarted by hand."""
+    was = mm.simulation_mode
+    mm.simulation_mode = False
+    try:
+        m = _fresh()
+        m._running = True
+        _assert(m._radio is None and not m._radio_ready)
+        m._rx_watchdog()                      # the worker's idle call
+        _assert(m._reinit_count == 1, "the watchdog skipped a manager whose bring-up never ran")
+        m._last_reinit_ms = M._now_ms()       # inside the back-off window
+        m._rx_watchdog()
+        _assert(m._reinit_count == 1, "must stay rate limited")
+        m._bringup_in_progress = True         # and must not stack on a running bring-up
+        m._last_reinit_ms = 0
+        m._rx_watchdog()
+        _assert(m._reinit_count == 1)
+    finally:
+        mm.simulation_mode = was
+    print("radio without bring-up is retried: ok")
 
 
 if __name__ == "__main__":
