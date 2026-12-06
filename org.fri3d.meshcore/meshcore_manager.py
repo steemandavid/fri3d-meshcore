@@ -1099,10 +1099,12 @@ class MeshCoreManager:
                 except Exception as e:
                     print("MeshCoreManager: tx drain error:", repr(e))
                 did_tx = True
-            # 4) Idle: run the RX watchdog (re-arm/re-init if the chip fell out of RX), flush
-            #    any coalesced DM-history writes, then sleep briefly. No auto-advert.
+            # 4) The RX watchdog, every iteration (it limits itself to once per 2 s). It used
+            # to run only when there was nothing to do, so a queue that kept the loop busy kept
+            # a wedged radio wedged.
+            self._rx_watchdog()
+            # 5) Idle: retries and flushing the histories.
             if not did_rx and not did_proc and not did_tx:
-                self._rx_watchdog()
                 if self._retries:
                     try:
                         self._retry_tick()
@@ -1111,6 +1113,8 @@ class MeshCoreManager:
                 if self._dirty_history:
                     self._flush_dirty_history()
                 time.sleep(0.02)   # portable (MicroPython + CPython)
+            else:
+                time.sleep_ms(2)   # never spin: the badge has other threads to run
         self._worker_running = False
         self._flush_dirty_history()   # persist anything pending as the worker exits
 
@@ -1956,6 +1960,25 @@ class MeshCoreManager:
             print("MeshCoreManager: cannot TX, radio not ready")
             return False
         import time
+        # Is the chip there? A transmit to a silent chip does not fail fast: the driver blocks
+        # in its SPI command timeout, minutes long, with this thread (and so the watchdog, which
+        # lives here) stuck inside. Measured on a badge: two packets queued, the radio deaf for
+        # minutes, then ERR_SPI_CMD_TIMEOUT. So ask first, and leave the packet queued.
+        self._radio_lock.acquire()
+        silent = True
+        try:
+            silent = (self._radio.getStatus() == 0x00)
+        except Exception:
+            silent = True                  # no answer at all
+        finally:
+            self._radio_lock.release()
+        if silent:
+            print("MeshCoreManager: chip silent, packet left queued (%d)" % len(self._tx_queue))
+            # Tell the watchdog now rather than on its next round, without waiting out a
+            # back-off grown by earlier failures: a queued packet is waiting for this radio.
+            self._rx_bad = max(self._rx_bad, 1)
+            self._last_reinit_ms = 0
+            return False
         ok = False
         self._radio_lock.acquire()
         try:

@@ -126,6 +126,47 @@ def test_watchdog_confirms_a_silent_chip_before_resetting():
     print("watchdog confirms a silent chip: ok")
 
 
+def test_no_transmit_to_a_silent_chip():
+    """A transmit to a silent chip blocks the worker in the driver for minutes (its SPI command
+    timeout), and the watchdog lives in that same thread. So the chip is asked first."""
+    class FakeRadio:
+        def __init__(self, status):
+            self.status = status
+            self.sent = []
+
+        def getStatus(self):
+            return self.status
+
+        def send(self, raw):
+            self.sent.append(raw)
+            return (len(raw), 0)
+
+        def clearIrqStatus(self):
+            pass
+
+        def startReceive(self):
+            pass
+
+    was = mm.simulation_mode
+    mm.simulation_mode = False
+    try:
+        m = _fresh()
+        m._radio_ready = True
+        r = FakeRadio(0x00)
+        m._radio = r
+        m._last_reinit_ms = M._now_ms()
+        _assert(m._transmit(b"packet") is False)
+        _assert(r.sent == [], "a packet was handed to a chip that does not answer")
+        _assert(m._last_reinit_ms == 0, "the watchdog should not wait out its back-off now")
+        r2 = FakeRadio(0x52)
+        m._radio = r2
+        m._rf_sw = None
+        _assert(m._transmit(b"packet") is True and len(r2.sent) == 1)
+    finally:
+        mm.simulation_mode = was
+    print("no transmit to a silent chip: ok")
+
+
 if __name__ == "__main__":
     n = 0
     for name, fn in sorted(list(globals().items())):
